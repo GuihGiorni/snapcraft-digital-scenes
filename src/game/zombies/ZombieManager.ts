@@ -97,6 +97,13 @@ export class ZombieManager {
 
   get count() { return this.list.filter((z) => !z.dead).length; }
   get chasing() { return this.list.filter((z) => !z.dead && (z.brain.state === "CHASE" || z.brain.state === "ATTACK")).length; }
+  /** Feet positions of living zombies (city coordinates) for KAI's survival brain. */
+  threats(): { x: number; y: number; chasing: boolean }[] {
+    const out: { x: number; y: number; chasing: boolean }[] = [];
+    for (const z of this.list) if (!z.dead) out.push({ x: z.sprite.x, y: z.sprite.y + FEET, chasing: z.brain.state === "CHASE" || z.brain.state === "ATTACK" });
+    return out;
+  }
+  get isActive() { return this.active; }
   get pathsComputed() { return this.paths?.computed ?? 0; }
 
   /** Zombies live in the city; on other maps they are hidden and paused. */

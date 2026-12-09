@@ -1,6 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { DEV_TOOLS } from "@/game/devtools";
+import { GOAL_LABELS } from "@/game/survivor/decide";
+import { ITEM_LABELS } from "@/game/survivor/needs";
 import { WORLD_EVENT_LABELS, type GameCommand, type GameSnapshot, type WorldEvent } from "@/game/types";
 import { MAX_ACTIVE_ZOMBIES, ZOMBIE_KINDS, ZOMBIE_STATS } from "@/game/zombies/config";
 import { PHASE_LABELS } from "@/game/world/clock";
@@ -153,6 +155,7 @@ function Admin() {
 
         <section className="space-y-4 border-2 border-border bg-card p-4">
           <h2 className="font-display text-sm text-toxic">INDICADORES (DEMONSTRAÇÃO)</h2>
+          <p className="text-xs text-muted-foreground">Estes valores alimentam só o laboratório. Com o jogo aberto, o overlay mostra a vida, a fome e a sede reais do KAI.</p>
           {(["health", "hunger", "thirst", "survival"] as const).map((k) => (
             <div key={k} className="space-y-2 text-sm">
               <Label>{{ health: "Vida", hunger: "Fome", thirst: "Sede", survival: "Sobrevivência" }[k]}: {stats[k]}</Label>
@@ -233,12 +236,38 @@ function Admin() {
                       {e.count !== undefined ? ` · ${e.count}` : ""}
                       {e.damage !== undefined ? ` · -${e.damage}` : ""}
                       {e.health !== undefined ? ` · integridade ${e.health}` : ""}
+                      {e.item ? ` · ${ITEM_LABELS[e.item].toLowerCase()}` : ""}
+                      {e.goal ? ` · ${GOAL_LABELS[e.goal]}` : ""}
                       {` · ${e.location}`}
                     </li>
                   ))}
                 </ul>
               )}
             </div>
+          </section>
+        )}
+
+        {DEV_TOOLS && (
+          <section className="space-y-3 border-2 border-border bg-card p-4 md:col-span-2 xl:col-span-3" data-testid="survival-dev">
+            <h2 className="font-display text-sm text-toxic">SOBREVIVÊNCIA (FERRAMENTAS DE TESTE)</h2>
+            {world ? (
+              <div className="space-y-1 text-sm" data-testid="survival-state">
+                <p><span className="font-semibold">{world.survival.label}</span> · objetivo {world.survival.goal} · destino {world.survival.target ?? "nenhum"}</p>
+                <p className="text-muted-foreground">Motivo: {world.survival.reason}</p>
+                <p>Vida {Math.round(world.combat.health)} · fome {world.survival.hunger} · sede {world.survival.thirst} · comida {world.survival.inventory.comida} · água {world.survival.inventory.agua} · kits {world.survival.inventory.kit} · {world.survival.spotsLeft} pontos de coleta com estoque</p>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">Abra o overlay para ver o estado do KAI.</p>
+            )}
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="flex items-center gap-2">
+                <Switch id="s-auto" checked={world?.survival.autonomy ?? false} disabled={!world} onCheckedChange={(v) => game({ cmd: "autonomy", on: v }, v ? "Autonomia ligada: o teclado fica desativado" : "Autonomia desligada: controle pelo teclado")} />
+                <Label htmlFor="s-auto">Autonomia do KAI</Label>
+              </div>
+              <Button size="sm" variant="secondary" disabled={!world} onClick={() => game({ cmd: "restore_needs" }, "Vida, fome e sede restauradas")}>Restaurar necessidades</Button>
+              <Button size="sm" variant="secondary" disabled={!world} onClick={() => game({ cmd: "add_supplies" }, "+2 comida, +2 água, +2 kits")}>Adicionar recursos</Button>
+            </div>
+            <p className="text-xs text-muted-foreground">Com a autonomia desligada: W A S D para andar, 1 come, 2 bebe, 3 usa kit médico. Pontos de coleta vazios reabastecem na virada do dia do jogo.</p>
           </section>
         )}
 

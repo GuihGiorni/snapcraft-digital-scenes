@@ -216,6 +216,10 @@ function Overlay() {
                 INTEGRIDADE (TESTE) {Math.round(world.combat.health)}/{world.combat.maxHealth}
                 {world.combat.chasing > 0 && <span className="text-danger"> · PERSEGUIDO</span>}
               </p>
+              <p className="w-fit max-w-[860px] bg-background/75 px-3 py-1 text-[22px]" data-testid="survival-hud" data-goal={world.survival.goal} data-autonomy={world.survival.autonomy}>
+                <span className={world.survival.goal === "FLEE" && world.survival.autonomy ? "text-danger" : "text-alert"}>{world.survival.label}</span>
+                {world.survival.autonomy && <span className="text-[18px] text-muted-foreground"> · {world.survival.reason}</span>}
+              </p>
               {showInfo && (
                 <p className="w-fit bg-background/75 px-3 py-1 font-mono text-[20px] text-alert" data-testid="world-debug">
                   X {world.position.x} Y {world.position.y} (tile {world.position.tileX},{world.position.tileY}) · {world.scene.fps} FPS · {world.combat.zombies} zumbis
@@ -236,7 +240,16 @@ function Overlay() {
         <div className="mx-12 mt-8 grid flex-1 grid-cols-2 gap-6 pb-10">
           <section className="border-2 border-border bg-card p-5">
             <h2 className="mb-4 font-display text-[26px] text-toxic">STATUS</h2>
-            <StatBars stats={stats} demo />
+            {world ? (
+              <>
+                <StatBars stats={{ health: world.combat.health, hunger: world.survival.hunger, thirst: world.survival.thirst, survival: Math.round((world.combat.health + (100 - world.survival.hunger) + (100 - world.survival.thirst)) / 3) }} demo={false} />
+                <p className="mt-3 font-display text-[22px]" data-testid="inventory-hud">
+                  COMIDA {world.survival.inventory.comida} · ÁGUA {world.survival.inventory.agua} · KITS {world.survival.inventory.kit}
+                </p>
+              </>
+            ) : (
+              <StatBars stats={stats} demo />
+            )}
           </section>
           <section className="flex flex-col gap-4">
             <div className="flex-1 border-2 border-border bg-card p-5">

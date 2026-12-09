@@ -9,6 +9,12 @@ import { KAI_MAX_HEALTH } from "../zombies/config";
 import { NoiseSystem } from "../zombies/noise";
 import { buildPropsCanvas, PROP_H, PROPS } from "../zombies/sprites";
 import { ZombieManager, type ZombieEvent } from "../zombies/ZombieManager";
+import { Autopilot } from "../survivor/autopilot";
+import { GOAL_LABELS, type Decision } from "../survivor/decide";
+import { addItem, emptyInventory, ITEMS, tickNeeds, useItem, type Inventory, type Item } from "../survivor/needs";
+import { collect, createSpots, restock, type ResourceSpot } from "../survivor/resources";
+
+const LOOT_COLOR: Record<Item, string> = { comida: "#e8963a", agua: "#4aa8e8", kit: "#e04848" };
 
 /** Object tiles drawn as standalone sprites, sorted by their base Y so KAI can walk behind them. */
 const TALL: Record<number, number> = { [T.TREE]: PROPS.indexOf("tree"), [T.PINE]: PROPS.indexOf("pine"), [T.LAMP]: PROPS.indexOf("lamp") };
@@ -62,6 +68,14 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
     private hpBar!: Phaser.GameObjects.Graphics;
     private swoosh!: Phaser.GameObjects.Graphics;
     private sparks!: Phaser.GameObjects.Particles.ParticleEmitter;
+    private autonomy = false;
+    private pilot = new Autopilot();
+    private hunger = 0;
+    private thirst = 0;
+    private inv: Inventory = emptyInventory();
+    private spots: ResourceSpot[] = createSpots();
+    private lootImgs: Phaser.GameObjects.Image[] = [];
+    private day = 1;
 
     constructor() { super("world"); }
 
@@ -77,7 +91,7 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
       this.player = this.physics.add.sprite(0, 0, "kai", 0).setDepth(5);
       this.player.body!.setSize(8, 5).setOffset(4, 10);
       this.player.setCollideWorldBounds(true);
-      this.keys = this.input.keyboard!.addKeys("W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE") as Record<string, Phaser.Input.Keyboard.Key>;
+      this.keys = this.input.keyboard!.addKeys("W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,ONE,TWO,THREE") as Record<string, Phaser.Input.Keyboard.Key>;
       this.zm = new ZombieManager(this, (e) => this.onZombieEvent(e));
       this.zm.onHitPlayer = (dmg, fx, fy) => this.hurt(dmg, fx, fy);
       this.swoosh = this.add.graphics().setDepth(48);
@@ -98,7 +112,7 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
       this.cameras.main.setRoundPixels(true);
       this.loadMap("cidade");
       this.offCmd = bridge.onCommand((c) => {
-        if (c.cmd === "reset") { this.health = KAI_MAX_HEALTH; this.loadMap("cidade"); }
+        if (c.cmd === "reset") { this.resetSurvival(); this.loadMap("cidade"); }
         else if (c.cmd === "next_phase") this.minutes = nextPhaseStart(this.minutes);
         else if (c.cmd === "weather") { this.weather = c.weather; this.weatherTimer = 120; }
         else if (c.cmd === "colliders") { this.showColliders = c.on; this.drawColliders(); }
@@ -109,6 +123,9 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
         else if (c.cmd === "show_fov") this.zm.showFov = c.on;
         else if (c.cmd === "show_paths") this.zm.showPaths = c.on;
         else if (c.cmd === "kai_attack") this.shove();
+        else if (c.cmd === "autonomy") { this.autonomy = c.on; this.pilot.reset(); this.player.setVelocity(0, 0); }
+        else if (c.cmd === "restore_needs") { this.health = KAI_MAX_HEALTH; this.hunger = 0; this.thirst = 0; }
+        else if (c.cmd === "add_supplies") for (const it of ITEMS) this.inv = addItem(this.inv, it, 2).inv;
         else if (c.cmd === "noise") this.noise.emit(this.player.x, this.player.y + 6, 14 * TS, 1, 0.6);
         this.publish();
       });
@@ -132,6 +149,11 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
         const t = tx.addCanvas("props", buildPropsCanvas())!;
         PROPS.forEach((_, i) => t.add(i, 0, i * TS, 0, TS, PROP_H));
       }
+      for (const it of ITEMS) mk(`loot-${it}`, 7, 7, (c) => {
+        c.fillStyle = "#0a0a0a"; c.fillRect(0, 0, 7, 7);
+        c.fillStyle = LOOT_COLOR[it]; c.fillRect(1, 1, 5, 5);
+        c.fillStyle = "#ffffff"; if (it === "kit") { c.fillRect(3, 2, 1, 3); c.fillRect(2, 3, 3, 1); } else c.fillRect(2, 2, 1, 1);
+      });
       mk("spark", 2, 2, (c) => { c.fillStyle = "#f8e070"; c.fillRect(0, 0, 2, 2); });
       mk("drop", 1, 4, (c) => { c.fillStyle = "#a8c8e8"; c.fillRect(0, 0, 1, 4); });
       const { width: W, height: H } = this.scale;
@@ -183,6 +205,7 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
         if (v === T.LAMP || v === T.CAMPFIRE) this.glows.push(this.add.image(x * TS + 8, v === T.LAMP ? y * TS - 6 : y * TS + 4, "glow").setDepth(102).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0));
       }));
       obj.setCollision(SOLID_TILES);
+      this.drawLoot();
       this.collider = this.physics.add.collider(this.player, obj);
       const pw = m.w * TS, ph = m.h * TS;
       this.physics.world.setBounds(0, 0, pw, ph);
@@ -200,6 +223,61 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
       this.publish();
     }
 
+    private drawLoot() {
+      this.lootImgs.forEach((i) => i.destroy());
+      this.lootImgs = [];
+      if (!this.map) return;
+      for (const sp of this.spots) {
+        if (sp.map !== this.map.key || sp.left <= 0) continue;
+        const img = this.add.image(sp.x * TS + 8, sp.y * TS + 9, `loot-${sp.item}`).setDepth(1.5);
+        this.tweens.add({ targets: img, y: img.y - 2, duration: 600, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
+        this.lootImgs.push(img);
+      }
+    }
+
+    private resetSurvival() {
+      this.health = KAI_MAX_HEALTH; this.hunger = 0; this.thirst = 0; this.inv = emptyInventory();
+      this.spots = createSpots(); this.pilot.reset();
+    }
+
+    private consume(item: Item) {
+      const r = useItem({ health: this.health, hunger: this.hunger, thirst: this.thirst }, this.inv, item, KAI_MAX_HEALTH);
+      if (!r.used) return;
+      this.health = r.needs.health; this.hunger = r.needs.hunger; this.thirst = r.needs.thirst; this.inv = r.inv;
+      this.worldEvent({ type: "item_used", item, health: Math.round(this.health) });
+    }
+
+    private survival(dt: number, ft: { x: number; y: number }) {
+      const n = tickNeeds({ health: this.health, hunger: this.hunger, thirst: this.thirst }, dt);
+      this.hunger = n.hunger; this.thirst = n.thirst;
+      const day = Math.floor(this.minutes / 1440) + 1;
+      if (day !== this.day) {
+        this.day = day;
+        const r = restock(this.spots, day);
+        if (r.refilled > 0) { this.spots = r.spots; this.drawLoot(); }
+      }
+      const i = this.spots.findIndex((sp) => sp.map === this.map.key && sp.x === ft.x && sp.y === ft.y && sp.left > 0);
+      if (i >= 0) {
+        const r = collect(this.spots[i]!, this.inv, day);
+        if (r.taken > 0) {
+          this.spots[i] = r.spot; this.inv = r.inv; this.drawLoot();
+          this.worldEvent({ type: "resource_collected", item: r.spot.item, count: r.taken });
+        }
+      }
+      // Manual use with 1/2/3 when the keyboard is in charge.
+      if (!this.autonomy) {
+        const k = this.keys, J = Phaser.Input.Keyboard.JustDown;
+        if (k["ONE"] && J(k["ONE"])) this.consume("comida");
+        if (k["TWO"] && J(k["TWO"])) this.consume("agua");
+        if (k["THREE"] && J(k["THREE"])) this.consume("kit");
+      }
+    }
+
+    private onDecision(d: Decision) {
+      if (d.goal === "FLEE") this.worldEvent({ type: "kai_fleeing", goal: d.goal, reason: d.reason.slice(0, 160) });
+      else this.worldEvent({ type: "goal_changed", goal: d.goal, reason: d.reason.slice(0, 160) });
+    }
+
     private drawColliders() {
       this.debugG.clear();
       if (!this.showColliders || !this.objects) return;
@@ -214,7 +292,19 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
       const dt = Math.min(dtMs, 100) / 1000;
       const k = this.keys;
       let vx = 0, vy = 0;
-      if (!this.transitioning && !this.down && this.knockT <= 0) {
+      const canMove = !this.transitioning && !this.down && this.knockT <= 0;
+      if (canMove && this.autonomy) {
+        // Autonomy owns movement; the keyboard is ignored so both never fight.
+        const city = this.zm.isActive;
+        const all = this.zm.threats();
+        const o = this.pilot.tick(
+          { map: this.map, x: this.player.x, feetY: this.player.y + 6, now: this.time.now, threats: city ? all : [], cityThreats: all },
+          { health: this.health, hunger: this.hunger, thirst: this.thirst }, this.inv, this.spots,
+        );
+        vx = o.vx; vy = o.vy;
+        if (o.use) this.consume(o.use);
+        if (o.changed) this.onDecision(o.changed);
+      } else if (canMove) {
         if (k["A"]?.isDown || k["LEFT"]?.isDown) vx -= 1;
         if (k["D"]?.isDown || k["RIGHT"]?.isDown) vx += 1;
         if (k["W"]?.isDown || k["UP"]?.isDown) vy -= 1;
@@ -250,6 +340,7 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
 
       // Doors
       const ft = this.feetTile();
+      this.survival(dt, ft);
       const door = doorAt(this.map, ft.x, ft.y);
       if (!door) this.lockDoor = false;
       else if (!this.lockDoor && !this.transitioning) {
@@ -394,6 +485,13 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
         moving: this.moving,
         facing: this.facing,
         combat: { health: this.health, maxHealth: KAI_MAX_HEALTH, zombies: this.zm.count, chasing: this.zm.chasing, ai: this.zm.ai, fov: this.zm.showFov, paths: this.zm.showPaths, pathsComputed: this.zm.pathsComputed },
+        survival: {
+          autonomy: this.autonomy, hunger: Math.round(this.hunger), thirst: Math.round(this.thirst), inventory: { ...this.inv },
+          goal: this.pilot.decision.goal, label: this.autonomy ? GOAL_LABELS[this.pilot.decision.goal] : "CONTROLE MANUAL",
+          reason: this.autonomy ? this.pilot.decision.reason.slice(0, 160) : "Teclado no comando",
+          target: this.autonomy && this.pilot.target ? (this.pilot.target.x < 0 ? `${this.pilot.target.map}` : `${this.pilot.target.map} (${this.pilot.target.x},${this.pilot.target.y})`) : null,
+          spotsLeft: this.spots.filter((sp) => sp.left > 0).length,
+        },
         scene: { mapWidth: this.map.w, mapHeight: this.map.h, fps: Math.round(this.game.loop.actualFps), colliders: this.showColliders },
       };
       bridge.publish(snap);
