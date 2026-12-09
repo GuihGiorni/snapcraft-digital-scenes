@@ -1,30 +1,38 @@
 import { useEffect, useRef } from "react";
+import type { GameBridge } from "./bridge";
 
-/** Mounts Phaser in the browser only. No game logic yet: the engine arrives in the next phase. */
-export function PhaserHost({ width, height }: { width: number; height: number }) {
+/** Low internal resolution, scaled up by a whole number for crisp pixels. */
+export const PIXEL_SCALE = 4;
+
+/** Mounts Phaser in the browser only (dynamic import keeps it out of SSR). */
+export function PhaserHost({ width, height, bridge }: { width: number; height: number; bridge: GameBridge }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let game: { destroy: (b: boolean) => void } | null = null;
     let cancelled = false;
-    void import("./scenes/BootScene").then(async ({ createBootScene }) => {
-      const Phaser = (await import("phaser")).default;
+    void Promise.all([import("phaser"), import("./scenes/WorldScene")]).then(([mod, { createWorldScene }]) => {
+      const Phaser = mod.default;
       if (cancelled || !ref.current) return;
       game = new Phaser.Game({
         type: Phaser.AUTO,
         parent: ref.current,
-        width: 270,
-        height: Math.round((270 * height) / width),
+        width: Math.floor(width / PIXEL_SCALE),
+        height: Math.floor(height / PIXEL_SCALE),
         pixelArt: true,
+        roundPixels: true,
         backgroundColor: "#0d140f",
         fps: { target: 30, forceSetTimeOut: true },
         scale: { mode: Phaser.Scale.NONE },
-        scene: [createBootScene(Phaser)],
+        physics: { default: "arcade", arcade: { gravity: { x: 0, y: 0 } } },
+        input: { keyboard: true, mouse: false, touch: false, gamepad: false },
+        audio: { noAudio: true },
+        scene: [createWorldScene(Phaser, bridge)],
       });
     });
     return () => {
       cancelled = true;
       game?.destroy(true);
     };
-  }, [width, height]);
-  return <div ref={ref} style={{ width, height }} className="[&_canvas]:!h-full [&_canvas]:!w-full" data-testid="phaser-host" />;
+  }, [width, height, bridge]);
+  return <div ref={ref} style={{ width, height }} className="[&_canvas]:!h-full [&_canvas]:!w-full [&_canvas]:[image-rendering:pixelated]" data-testid="phaser-host" />;
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { gameCommandSchema, gameSnapshotSchema } from "@/game/types";
 import { EMOTIONS, gameEventSchema, viewerSchema } from "@/kai/types";
 
 /** Single channel name shared by every screen. */
@@ -47,6 +48,8 @@ const payloads = {
     stats: statsSchema.optional(),
   }),
   HEARTBEAT: z.object({}),
+  GAME_SNAPSHOT: z.object({ snapshot: gameSnapshotSchema }),
+  GAME_COMMAND: z.object({ command: gameCommandSchema }),
 } as const;
 
 export type BusType = keyof typeof payloads;

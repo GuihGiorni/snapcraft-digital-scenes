@@ -1,5 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useRef, useState } from "react";
+import { DEV_TOOLS } from "@/game/devtools";
+import type { GameSnapshot } from "@/game/types";
+import { PHASE_LABELS } from "@/game/world/clock";
+import { WEATHERS, WEATHER_LABELS } from "@/game/world/weather";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,7 +29,7 @@ export const Route = createFileRoute("/admin")({
   component: Admin,
 });
 
-const NEXT = ["Pagamentos Pix (Sandbox)", "Chat, moderação e votações", "Fila central de eventos", "Histórico de partidas", "Motor do jogo e Survivor AI"];
+const NEXT = ["Pagamentos Pix (Sandbox)", "Chat, moderação e votações", "Fila central de eventos", "Histórico de partidas", "Zumbis, necessidades reais e Survivor AI"];
 
 function Admin() {
   const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE);
@@ -36,8 +40,12 @@ function Admin() {
   const [sent, setSent] = useState<string | null>(null);
   const statsRef = useRef(stats);
   statsRef.current = stats;
+  const [world, setWorld] = useState<GameSnapshot | null>(null);
+  const [colliders, setColliders] = useState(false);
+  const [info, setInfo] = useState(false);
   const bus = useBus("admin", (m) => {
     if (m.type === "STATE_REQUEST") bus.send("STATE_SNAPSHOT", { stats: statsRef.current });
+    if (m.type === "GAME_SNAPSHOT") setWorld(m.payload.snapshot);
   });
   const queue = (action: "skip" | "clear" | "pause" | "resume") => bus.send("VOICE_EVENT", { action });
 
@@ -143,6 +151,34 @@ function Admin() {
             </div>
           ))}
         </section>
+
+        {DEV_TOOLS && (
+          <section className="space-y-3 border-2 border-border bg-card p-4 md:col-span-2 xl:col-span-3" data-testid="world-dev">
+            <h2 className="font-display text-sm text-toxic">MUNDO (FERRAMENTAS DE TESTE)</h2>
+            <p className="text-sm text-muted-foreground" data-testid="world-state">
+              {world
+                ? `${world.location} · Dia ${world.clock.day}, ${world.clock.time} (${PHASE_LABELS[world.clock.phase]}) · ${WEATHER_LABELS[world.weather]} · ${world.moving ? "andando" : "parado"} · X ${world.position.x} Y ${world.position.y} · ${world.scene.fps} FPS`
+                : "Abra o overlay para receber o estado do mundo. No overlay, o KAI anda com W, A, S e D."}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="secondary" onClick={() => { bus.send("GAME_COMMAND", { command: { cmd: "reset" } }); note("KAI voltou ao ponto inicial"); }}>Reiniciar posição</Button>
+              <Button size="sm" variant="secondary" onClick={() => { bus.send("GAME_COMMAND", { command: { cmd: "next_phase" } }); note("Avançou para a próxima parte do dia"); }}>Avançar período do dia</Button>
+              {WEATHERS.map((w) => (
+                <Button key={w} size="sm" variant={world?.weather === w ? "default" : "outline"} onClick={() => { bus.send("GAME_COMMAND", { command: { cmd: "weather", weather: w } }); note(`Clima: ${WEATHER_LABELS[w]}`); }}>{WEATHER_LABELS[w]}</Button>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-6 text-sm">
+              <div className="flex items-center gap-2">
+                <Switch id="w-info" checked={info} onCheckedChange={(v) => { setInfo(v); bus.send("GAME_COMMAND", { command: { cmd: "info", on: v } }); }} />
+                <Label htmlFor="w-info">Coordenadas e FPS no overlay</Label>
+              </div>
+              <div className="flex items-center gap-2">
+                <Switch id="w-col" checked={colliders} onCheckedChange={(v) => { setColliders(v); bus.send("GAME_COMMAND", { command: { cmd: "colliders", on: v } }); }} />
+                <Label htmlFor="w-col">Mostrar colisões</Label>
+              </div>
+            </div>
+          </section>
+        )}
 
         <section className="border-2 border-dashed border-border p-4 md:col-span-2 xl:col-span-3">
           <h2 className="mb-2 font-display text-sm text-muted-foreground">PRÓXIMAS FASES</h2>

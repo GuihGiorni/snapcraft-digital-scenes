@@ -1,10 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import type { BusEnvelope, SurvivalStats } from "@/events/bus";
 import { BusStatusBadge } from "@/events/BusStatusBadge";
 import { useBus } from "@/events/useBus";
+import { GameBridge } from "@/game/bridge";
 import { PhaserHost } from "@/game/PhaserHost";
+import type { GameSnapshot } from "@/game/types";
+import { PHASE_LABELS } from "@/game/world/clock";
+import { WEATHER_LABELS } from "@/game/world/weather";
 import { KaiAvatar } from "@/kai/KaiAvatar";
 import { SpeechBubble } from "@/kai/SpeechBubble";
 import { applyViewerEvent, memoryFromEvent } from "@/kai/session-memory";
@@ -54,6 +58,9 @@ function Overlay() {
   const [viewers, setViewers] = useState<Viewer[]>([]);
   const [stats, setStats] = useState<SurvivalStats>({ health: 82, hunger: 46, thirst: 63, survival: 71 });
   const [audioReady, setAudioReady] = useState(false);
+  const bridge = useMemo(() => new GameBridge(), []);
+  const [world, setWorld] = useState<GameSnapshot | null>(null);
+  const [showInfo, setShowInfo] = useState(false);
 
   // Keep latest values for the bus handler.
   const live = useRef({ voice, brain, events, viewers });
@@ -113,6 +120,10 @@ function Overlay() {
         if (m.payload.react) react(ev, nextEvents, nextViewers);
         break;
       }
+      case "GAME_COMMAND":
+        if (m.payload.command.cmd === "info") setShowInfo(m.payload.command.on);
+        else bridge.command(m.payload.command);
+        break;
       case "STATE_SNAPSHOT": {
         const p = m.payload;
         if (p.lastLine) setLastLine(p.lastLine);
@@ -134,6 +145,20 @@ function Overlay() {
     const t = setTimeout(() => send("STATE_REQUEST", {}), 1500);
     return () => clearTimeout(t);
   }, [send]);
+
+  // Game -> page: keep the latest world state and share it on the bus once per second.
+  const lastShared = useRef(0);
+  useEffect(() => {
+    bridge.onSnapshot = (snap) => {
+      setWorld(snap);
+      const now = Date.now();
+      if (now - lastShared.current >= 1000) {
+        lastShared.current = now;
+        send("GAME_SNAPSHOT", { snapshot: snap });
+      }
+    };
+    return () => { bridge.onSnapshot = null; };
+  }, [bridge, send]);
 
   // Report speaking state so the lab can show it.
   const speakingNow = voice.state.speaking;
@@ -178,8 +203,21 @@ function Overlay() {
           <span className="border-4 border-danger px-4 py-2 font-display text-[28px] text-danger">AO VIVO</span>
         </header>
 
-        <div className="mx-12 mt-8 border-4 border-border" style={{ height: 860 }}>
-          <PhaserHost width={W - 104} height={852} />
+        <div className="relative mx-12 mt-8 border-4 border-border" style={{ height: 860 }}>
+          <PhaserHost width={W - 104} height={852} bridge={bridge} />
+          {world && (
+            <div className="pointer-events-none absolute left-4 top-4 space-y-1 font-display text-[26px]" data-testid="world-hud" data-map={world.map} data-px={world.position.x} data-tx={world.position.tileX} data-ty={world.position.tileY} data-weather={world.weather} data-phase={world.clock.phase}>
+              <p className="w-fit bg-background/75 px-3 py-1 text-toxic">{world.location}</p>
+              <p className="w-fit bg-background/75 px-3 py-1 text-[22px] text-foreground">
+                DIA {world.clock.day} · {world.clock.time} {PHASE_LABELS[world.clock.phase]} · {WEATHER_LABELS[world.weather]}
+              </p>
+              {showInfo && (
+                <p className="w-fit bg-background/75 px-3 py-1 font-mono text-[20px] text-alert" data-testid="world-debug">
+                  X {world.position.x} Y {world.position.y} (tile {world.position.tileX},{world.position.tileY}) · {world.scene.fps} FPS
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="mx-12 mt-8 grid grid-cols-[300px_minmax(0,1fr)] items-start gap-6">

@@ -36,5 +36,8 @@ use the editor.
 - Voice engines implement `VoiceProvider`; UI uses `useVoice`/`SpeechQueue` only. Why: swap to an external TTS vendor without touching the rest.
 - All cross-screen messages go through the single `getHub()` BroadcastChannel in `src/events/bus.ts` (typed, zod-validated envelopes; never closed per component); screens use `useBus(role)`. Why: a per-component channel closed on remount silently dropped messages.
 - When an overlay is online it plays KAI's voice; the lab only speaks locally when none is open (voice test excepted). Why: avoid double audio.
+- Game world art (tiles, KAI sprite, fog, light) is drawn in code by `src/game/world/tileset.ts`; maps are pure data in `maps.ts` with tests. Why: original art, no asset downloads, testable layout.
+- The game publishes `GameSnapshot` via `GameBridge`; the overlay relays it as `GAME_SNAPSHOT` and forwards `GAME_COMMAND`. Dev controls are gated by `DEV_TOOLS` in `src/game/devtools.ts`. Why: one event path, easy to disable debug.
+- Game renders at 1/4 internal resolution (`PIXEL_SCALE`), 30 FPS target. Why: crisp pixels on the Ryzen 5 7520U target.
 - Phaser loads only via dynamic import inside `PhaserHost`'s effect. Why: SSR cannot evaluate Phaser.
 - Overlay is a fixed 1080x1920 stage scaled to the window. Why: OBS Browser Source compatibility.
