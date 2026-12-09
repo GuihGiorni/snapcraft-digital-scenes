@@ -1,7 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
-import { openBus, type BusMessage, type SurvivalStats } from "@/events/bus";
+import type { BusEnvelope, SurvivalStats } from "@/events/bus";
+import { BusStatusBadge } from "@/events/BusStatusBadge";
+import { useBus } from "@/events/useBus";
 import { PhaserHost } from "@/game/PhaserHost";
 import { KaiAvatar } from "@/kai/KaiAvatar";
 import { SpeechBubble } from "@/kai/SpeechBubble";
@@ -51,59 +53,119 @@ function Overlay() {
   const [events, setEvents] = useState<GameEvent[]>([]);
   const [viewers, setViewers] = useState<Viewer[]>([]);
   const [stats, setStats] = useState<SurvivalStats>({ health: 82, hunger: 46, thirst: 63, survival: 71 });
+  const [audioReady, setAudioReady] = useState(false);
 
   // Keep latest values for the bus handler.
   const live = useRef({ voice, brain, events, viewers });
   live.current = { voice, brain, events, viewers };
 
-  useEffect(() => {
-    const bus = openBus((m: BusMessage) => {
-      const { voice: v, brain: b } = live.current;
-      if (m.kind === "say") {
-        setEmotion(m.emotion);
-        setLastLine(m.text);
-        v.say(m.text, m.emotion);
-      } else if (m.kind === "emotion") setEmotion(m.emotion);
-      else if (m.kind === "voice") setVoiceSettings(m.settings);
-      else if (m.kind === "stats") setStats(m.stats);
-      else if (m.kind === "queue") {
-        if (m.action === "skip") v.skip();
-        if (m.action === "clear") v.clear();
-        if (m.action === "pause") v.setPaused(true);
-        if (m.action === "resume") v.setPaused(false);
-      } else if (m.kind === "event") {
-        const nextEvents = [...live.current.events, m.event].slice(-10);
-        const nextViewers = applyViewerEvent(live.current.viewers, m.event);
+  function react(event: GameEvent, nextEvents: GameEvent[], nextViewers: Viewer[]) {
+    void live.current.brain
+      .request({
+        mode: "event",
+        event,
+        history: [],
+        viewers: nextViewers,
+        recentEvents: nextEvents,
+        memory: nextEvents.map(memoryFromEvent),
+        personality: DEFAULT_PERSONALITY,
+      })
+      .then((r) => {
+        if (!r.ok) return;
+        setEmotion(r.emotion);
+        setLastLine(r.speech);
+        live.current.voice.say(r.speech, r.emotion);
+      });
+  }
+
+  const bus = useBus("overlay", (m: BusEnvelope) => {
+    const v = live.current.voice;
+    switch (m.type) {
+      case "KAI_SPEECH":
+        setEmotion(m.payload.emotion);
+        setLastLine(m.payload.text);
+        v.say(m.payload.text, m.payload.emotion);
+        break;
+      case "KAI_EMOTION":
+        setEmotion(m.payload.emotion);
+        break;
+      case "STATUS_UPDATE":
+        setStats(m.payload.stats);
+        break;
+      case "VOICE_EVENT": {
+        const p = m.payload;
+        if (p.action === "settings") setVoiceSettings(p.settings);
+        else if (p.action === "skip") v.skip();
+        else if (p.action === "clear") v.clear();
+        else if (p.action === "pause") v.setPaused(true);
+        else if (p.action === "resume") v.setPaused(false);
+        break;
+      }
+      case "GAME_EVENT":
+      case "SPECTATOR_EVENT": {
+        const ev = m.payload.event;
+        const prev = live.current.events.filter((e) => e.at !== ev.at);
+        const nextEvents = [...prev, ev].slice(-10);
+        const nextViewers = m.type === "SPECTATOR_EVENT" && m.payload.viewers ? m.payload.viewers : applyViewerEvent(live.current.viewers, ev);
         setEvents(nextEvents);
         setViewers(nextViewers);
-        if (m.react) {
-          void b
-            .request({
-              mode: "event",
-              event: m.event,
-              history: [],
-              viewers: nextViewers,
-              recentEvents: nextEvents,
-              memory: nextEvents.map(memoryFromEvent),
-              personality: DEFAULT_PERSONALITY,
-            })
-            .then((r) => {
-              if (!r.ok) return;
-              setEmotion(r.emotion);
-              setLastLine(r.speech);
-              live.current.voice.say(r.speech, r.emotion);
-            });
-        }
+        live.current = { ...live.current, events: nextEvents, viewers: nextViewers };
+        if (m.payload.react) react(ev, nextEvents, nextViewers);
+        break;
       }
-    });
-    return () => bus.close();
-  }, []);
+      case "STATE_SNAPSHOT": {
+        const p = m.payload;
+        if (p.lastLine) setLastLine(p.lastLine);
+        if (p.emotion) setEmotion(p.emotion);
+        if (p.events) setEvents(p.events);
+        if (p.viewers) setViewers(p.viewers);
+        if (p.stats) setStats(p.stats);
+        break;
+      }
+      default:
+        break;
+    }
+  });
+
+  // Initial sync: ask any open lab/admin for the current state.
+  const { send } = bus;
+  useEffect(() => {
+    send("STATE_REQUEST", {});
+    const t = setTimeout(() => send("STATE_REQUEST", {}), 1500);
+    return () => clearTimeout(t);
+  }, [send]);
+
+  // Report speaking state so the lab can show it.
+  const speakingNow = voice.state.speaking;
+  useEffect(() => {
+    send("VOICE_EVENT", { action: "speaking", speaking: speakingNow });
+    if (speakingNow) setAudioReady(true);
+  }, [speakingNow, send]);
+
+  function unlockAudio() {
+    if ("speechSynthesis" in window) {
+      const u = new SpeechSynthesisUtterance(" ");
+      u.volume = 0;
+      window.speechSynthesis.speak(u);
+    }
+    setAudioReady(true);
+  }
 
   const speaking = voice.state.speaking;
   const text = voice.state.current?.text ?? lastLine;
 
   return (
     <div className={`fixed inset-0 flex items-center justify-center overflow-hidden ${transparent ? "bg-transparent" : "bg-black"}`}>
+      {!transparent && (
+        <div className="fixed left-2 top-2 z-10 flex flex-col items-start gap-2 bg-background/80 p-2 text-foreground">
+          <BusStatusBadge status={bus.status} peers={bus.peers} log={bus.log} />
+          {!audioReady && voice.usingRealVoice && (
+            <button type="button" onClick={unlockAudio} className="border border-toxic px-2 py-1 text-xs text-toxic">
+              Ativar áudio
+            </button>
+          )}
+        </div>
+      )}
       <div
         className={`relative flex flex-col text-foreground ${transparent ? "" : "bg-background"}`}
         style={{ width: W, height: H, transform: `scale(${scale})`, transformOrigin: "center", flex: "none" }}
@@ -141,7 +203,15 @@ function Overlay() {
                 {[...events].reverse().slice(0, 5).map((e) => (
                   <li key={e.at}>
                     › {EVENT_LABELS[e.type]}
-                    {e.viewer && <span className="text-alert"> — {e.viewer}</span>}
+                    {e.viewer && (
+                      <span className="text-alert">
+                        {" "}— {e.viewer}
+                        {(() => {
+                          const v = viewers.find((x) => x.name.toLowerCase() === e.viewer?.toLowerCase());
+                          return v ? ` (+${v.helps}/-${v.sabotages})` : "";
+                        })()}
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>

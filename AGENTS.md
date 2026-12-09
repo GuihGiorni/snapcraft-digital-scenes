@@ -34,5 +34,7 @@ use the editor.
 - Viewer/chat text is passed to the model only as quoted data inside `buildInput`, never in `buildInstructions`. Why: viewers must not alter KAI's internal instructions.
 - AI calls go through `src/lib/kai.functions.ts` → `kai.server.ts` with zod limits; the browser enforces a minimum interval between requests. Why: keys stay server-side and cost stays bounded.
 - Voice engines implement `VoiceProvider`; UI uses `useVoice`/`SpeechQueue` only. Why: swap to an external TTS vendor without touching the rest.
+- All cross-screen messages go through the single `getHub()` BroadcastChannel in `src/events/bus.ts` (typed, zod-validated envelopes; never closed per component); screens use `useBus(role)`. Why: a per-component channel closed on remount silently dropped messages.
+- When an overlay is online it plays KAI's voice; the lab only speaks locally when none is open (voice test excepted). Why: avoid double audio.
 - Phaser loads only via dynamic import inside `PhaserHost`'s effect. Why: SSR cannot evaluate Phaser.
 - Overlay is a fixed 1080x1920 stage scaled to the window. Why: OBS Browser Source compatibility.

@@ -1,11 +1,11 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
-import { Switch } from "@/components/ui/switch";
-import { openBus } from "@/events/bus";
+import { BusStatusBadge } from "@/events/BusStatusBadge";
+import { useBus } from "@/events/useBus";
 import { KaiAvatar } from "@/kai/KaiAvatar";
 import { SpeechBubble } from "@/kai/SpeechBubble";
 import { addMemory, applyViewerEvent, memoryFromEvent } from "@/kai/session-memory";
@@ -57,8 +57,6 @@ function KaiLab() {
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(DEFAULT_VOICE);
   const voice = useVoice(voiceSettings);
   const brain = useKaiBrain();
-  const bus = useMemo(() => openBus(), []);
-  useEffect(() => () => bus.close(), [bus]);
 
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -76,8 +74,15 @@ function KaiLab() {
   const [emotion, setEmotion] = useState<KaiEmotion>("idle");
   const [forced, setForced] = useState<KaiEmotion | null>(null);
   const [lastLine, setLastLine] = useState<string | null>(null);
-  const [mirror, setMirror] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
+  const snap = useRef({ lastLine, emotion, forced, events, viewers });
+  snap.current = { lastLine, emotion, forced, events, viewers };
+  const bus = useBus("lab", (m) => {
+    if (m.type === "STATE_REQUEST") {
+      const c = snap.current;
+      bus.send("STATE_SNAPSHOT", { lastLine: c.lastLine, emotion: c.forced ?? c.emotion, events: c.events, viewers: c.viewers });
+    }
+  });
 
   useEffect(() => {
     const saved = localStorage.getItem("kai-voice");
@@ -97,12 +102,13 @@ function KaiLab() {
   const speaking = voice.state.speaking;
   const currentText = voice.state.current?.text ?? lastLine;
 
-  function deliver(text: string, emo: KaiEmotion) {
+  function deliver(text: string, emo: KaiEmotion, localOnly = false) {
     setEmotion(emo);
     setLastLine(text);
     setHistory((h) => [...h, { role: "kai" as const, text }].slice(-40));
-    voice.say(text, emo);
-    if (mirror) bus.send({ kind: "say", text, emotion: emo });
+    // When an overlay is open it plays the audio, so the same line is not spoken twice.
+    if (!bus.overlayOnline || localOnly) voice.say(text, emo);
+    if (!localOnly) bus.send("KAI_SPEECH", { text, emotion: emo });
   }
 
   function baseRequest(mode: KaiRequest["mode"]): KaiRequest {
@@ -142,21 +148,27 @@ function KaiLab() {
     setViewers(nextViewers);
     setEvents(nextEvents);
     setMemory(nextMemory);
-    if (mirror) bus.send({ kind: "event", event: ev, react: false });
+    if (isViewer) bus.send("SPECTATOR_EVENT", { event: ev, react: false, viewers: nextViewers });
+    else bus.send("GAME_EVENT", { event: ev, react: false });
     const r = await brain.request({ ...baseRequest("event"), event: ev, viewers: nextViewers, recentEvents: nextEvents, memory: nextMemory });
     if (r.ok) deliver(r.speech, r.emotion);
   }
 
   function testVoice() {
-    deliver("Teste de voz. Aqui é o KAI-0, a melhor IA de sobrevivência que esse apocalipse já viu.", "happy");
+    deliver("Teste de voz. Aqui é o KAI-0, a melhor IA de sobrevivência que esse apocalipse já viu.", "happy", true);
   }
 
   const shownEmotion = forced ?? emotion;
+  function forceEmotion(e: KaiEmotion | null) {
+    setForced(e);
+    bus.send("KAI_EMOTION", { emotion: e ?? emotion });
+  }
 
   return (
     <div className="min-h-screen bg-background p-4 text-foreground md:p-6">
       <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-display text-2xl text-toxic">LABORATÓRIO DO KAI-0</h1>
+        <BusStatusBadge status={bus.status} peers={bus.peers} log={bus.log} />
         <nav className="flex gap-3 text-sm">
           <Link to="/" className="underline">Início</Link>
           <Link to="/overlay" search={{ transparent: false }} className="underline">Overlay</Link>
@@ -171,13 +183,14 @@ function KaiLab() {
               <KaiAvatar emotion={shownEmotion} speaking={speaking} mouth={voice.mouth} />
               <SpeechBubble text={currentText} speaking={speaking} className="w-full" />
               {!voice.usingRealVoice && <p className="text-xs text-alert">Voz desligada ou indisponível: modo só texto.</p>}
+              {bus.overlayOnline && <p className="text-xs text-muted-foreground">Overlay aberto: a voz toca lá (o "Testar voz" continua tocando aqui).</p>}
             </div>
           </Panel>
           <Panel title="ESTADOS VISUAIS">
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant={forced === null ? "default" : "secondary"} onClick={() => setForced(null)}>Automático</Button>
+              <Button size="sm" variant={forced === null ? "default" : "secondary"} onClick={() => forceEmotion(null)}>Automático</Button>
               {EMOTIONS.map((e) => (
-                <Button key={e} size="sm" variant={forced === e ? "default" : "secondary"} onClick={() => setForced(e)}>
+                <Button key={e} size="sm" variant={forced === e ? "default" : "secondary"} onClick={() => forceEmotion(e)}>
                   {EMOTION_LABELS[e]}
                 </Button>
               ))}
@@ -230,10 +243,6 @@ function KaiLab() {
                   {EVENT_LABELS[t]}
                 </Button>
               ))}
-            </div>
-            <div className="mt-3 flex items-center gap-2 text-sm">
-              <Switch id="mirror" checked={mirror} onCheckedChange={setMirror} />
-              <Label htmlFor="mirror">Espelhar falas e eventos no overlay aberto neste navegador</Label>
             </div>
           </Panel>
         </div>

@@ -1,11 +1,13 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
-import { openBus, type SurvivalStats } from "@/events/bus";
+import type { SurvivalStats } from "@/events/bus";
+import { BusStatusBadge } from "@/events/BusStatusBadge";
+import { useBus } from "@/events/useBus";
 import { EVENT_LABELS, GAME_EVENT_TYPES, type GameEventType } from "@/kai/types";
 import { DEFAULT_VOICE, type VoiceSettings } from "@/voice/useVoice";
 
@@ -26,29 +28,35 @@ export const Route = createFileRoute("/admin")({
 const NEXT = ["Pagamentos Pix (Sandbox)", "Chat, moderação e votações", "Fila central de eventos", "Histórico de partidas", "Motor do jogo e Survivor AI"];
 
 function Admin() {
-  const bus = useMemo(() => openBus(), []);
-  useEffect(() => () => bus.close(), [bus]);
   const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE);
   const [stats, setStats] = useState<SurvivalStats>({ health: 82, hunger: 46, thirst: 63, survival: 71 });
   const [react, setReact] = useState(true);
   const [viewer, setViewer] = useState("LuanaZ");
   const [line, setLine] = useState("");
   const [sent, setSent] = useState<string | null>(null);
+  const statsRef = useRef(stats);
+  statsRef.current = stats;
+  const bus = useBus("admin", (m) => {
+    if (m.type === "STATE_REQUEST") bus.send("STATE_SNAPSHOT", { stats: statsRef.current });
+  });
+  const queue = (action: "skip" | "clear" | "pause" | "resume") => bus.send("VOICE_EVENT", { action });
 
   function note(t: string) {
     setSent(t);
   }
   function pushVoice(v: VoiceSettings) {
     setVoice(v);
-    bus.send({ kind: "voice", settings: v });
+    bus.send("VOICE_EVENT", { action: "settings", settings: v });
   }
   function pushStats(s: SurvivalStats) {
     setStats(s);
-    bus.send({ kind: "stats", stats: s });
+    bus.send("STATUS_UPDATE", { stats: s });
   }
   function sendEvent(type: GameEventType) {
     const withViewer = type === "viewer_help" || type === "viewer_sabotage";
-    bus.send({ kind: "event", event: { type, at: Date.now(), ...(withViewer && viewer ? { viewer } : {}) }, react });
+    const event = { type, at: Date.now(), ...(withViewer && viewer ? { viewer } : {}) };
+    if (withViewer) bus.send("SPECTATOR_EVENT", { event, react });
+    else bus.send("GAME_EVENT", { event, react });
     note(`Enviado: ${EVENT_LABELS[type]}`);
   }
 
@@ -56,6 +64,7 @@ function Admin() {
     <div className="min-h-screen bg-background p-6 text-foreground">
       <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-display text-2xl text-toxic">PAINEL DE CONTROLE</h1>
+        <BusStatusBadge status={bus.status} peers={bus.peers} log={bus.log} />
         <nav className="flex gap-3 text-sm">
           <Link to="/" className="underline">Início</Link>
           <Link to="/overlay" search={{ transparent: false }} className="underline">Overlay</Link>
@@ -87,10 +96,10 @@ function Admin() {
             <Slider min={0} max={5000} step={100} value={[voice.gapMs]} onValueChange={(v) => pushVoice({ ...voice, gapMs: v[0] ?? voice.gapMs })} />
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="secondary" onClick={() => { bus.send({ kind: "queue", action: "skip" }); note("Fala interrompida"); }}>Interromper</Button>
-            <Button size="sm" variant="secondary" onClick={() => { bus.send({ kind: "queue", action: "clear" }); note("Fila limpa"); }}>Limpar fila</Button>
-            <Button size="sm" variant="secondary" onClick={() => { bus.send({ kind: "queue", action: "pause" }); note("Falas pausadas"); }}>Pausar falas</Button>
-            <Button size="sm" variant="secondary" onClick={() => { bus.send({ kind: "queue", action: "resume" }); note("Falas retomadas"); }}>Retomar</Button>
+            <Button size="sm" variant="secondary" onClick={() => { queue("skip"); note("Fala interrompida"); }}>Interromper</Button>
+            <Button size="sm" variant="secondary" onClick={() => { queue("clear"); note("Fila limpa"); }}>Limpar fila</Button>
+            <Button size="sm" variant="secondary" onClick={() => { queue("pause"); note("Falas pausadas"); }}>Pausar falas</Button>
+            <Button size="sm" variant="secondary" onClick={() => { queue("resume"); note("Falas retomadas"); }}>Retomar</Button>
           </div>
           <form
             className="flex gap-2"
@@ -98,7 +107,7 @@ function Admin() {
               e.preventDefault();
               const t = line.trim().slice(0, 280);
               if (!t) return;
-              bus.send({ kind: "say", text: t, emotion: "idle" });
+              bus.send("KAI_SPEECH", { text: t, emotion: "idle" });
               setLine("");
               note("Fala enviada ao overlay");
             }}
