@@ -41,3 +41,7 @@ use the editor.
 - Game renders at 1/4 internal resolution (`PIXEL_SCALE`), 30 FPS target. Why: crisp pixels on the Ryzen 5 7520U target.
 - Phaser loads only via dynamic import inside `PhaserHost`'s effect. Why: SSR cannot evaluate Phaser.
 - Overlay is a fixed 1080x1920 stage scaled to the window. Why: OBS Browser Source compatibility.
+- Zombie AI is rule-based (`src/game/zombies/brain.ts` pure state machine), never an LLM; perception, noise and A* live in pure modules with tests. Why: deterministic, cheap, testable.
+- `ZombieManager` caps active zombies (`MAX_ACTIVE_ZOMBIES`), staggers thinking (5 Hz near, ~1 Hz far) and limits A* to a per-frame budget with `PathCache`. Why: hold ~30 FPS on the target PC.
+- Game happenings leave the scene only as `WorldEvent` via `GameBridge.emit` → overlay → bus `WORLD_EVENT`; damage events are batched. Why: one structured path for the future conversational brain.
+- Trees, pines and lamps are drawn as Y-sorted sprites (`depthAt`), their tiles stay invisible for collision. Why: characters can walk behind them.

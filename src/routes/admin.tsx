@@ -1,7 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { DEV_TOOLS } from "@/game/devtools";
-import type { GameSnapshot } from "@/game/types";
+import { WORLD_EVENT_LABELS, type GameCommand, type GameSnapshot, type WorldEvent } from "@/game/types";
+import { MAX_ACTIVE_ZOMBIES, ZOMBIE_KINDS, ZOMBIE_STATS } from "@/game/zombies/config";
 import { PHASE_LABELS } from "@/game/world/clock";
 import { WEATHERS, WEATHER_LABELS } from "@/game/world/weather";
 import { Button } from "@/components/ui/button";
@@ -29,7 +30,7 @@ export const Route = createFileRoute("/admin")({
   component: Admin,
 });
 
-const NEXT = ["Pagamentos Pix (Sandbox)", "Chat, moderação e votações", "Fila central de eventos", "Histórico de partidas", "Zumbis, necessidades reais e Survivor AI"];
+const NEXT = ["Pagamentos Pix (Sandbox)", "Chat, moderação e votações", "Fila central de eventos", "Histórico de partidas", "Survivor AI e necessidades reais"];
 
 function Admin() {
   const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE);
@@ -43,12 +44,20 @@ function Admin() {
   const [world, setWorld] = useState<GameSnapshot | null>(null);
   const [colliders, setColliders] = useState(false);
   const [info, setInfo] = useState(false);
+  const [fov, setFov] = useState(false);
+  const [paths, setPaths] = useState(false);
+  const [worldLog, setWorldLog] = useState<WorldEvent[]>([]);
   const bus = useBus("admin", (m) => {
     if (m.type === "STATE_REQUEST") bus.send("STATE_SNAPSHOT", { stats: statsRef.current });
     if (m.type === "GAME_SNAPSHOT") setWorld(m.payload.snapshot);
+    if (m.type === "WORLD_EVENT") { const ev = m.payload.event; setWorldLog((l) => [ev, ...l].slice(0, 12)); }
   });
   const queue = (action: "skip" | "clear" | "pause" | "resume") => bus.send("VOICE_EVENT", { action });
 
+  function game(command: GameCommand, msg: string) {
+    bus.send("GAME_COMMAND", { command });
+    note(msg);
+  }
   function note(t: string) {
     setSent(t);
   }
@@ -176,6 +185,59 @@ function Admin() {
                 <Switch id="w-col" checked={colliders} onCheckedChange={(v) => { setColliders(v); bus.send("GAME_COMMAND", { command: { cmd: "colliders", on: v } }); }} />
                 <Label htmlFor="w-col">Mostrar colisões</Label>
               </div>
+            </div>
+          </section>
+        )}
+
+        {DEV_TOOLS && (
+          <section className="space-y-3 border-2 border-border bg-card p-4 md:col-span-2 xl:col-span-3" data-testid="zombie-dev">
+            <h2 className="font-display text-sm text-toxic">ZUMBIS (FERRAMENTAS DE TESTE)</h2>
+            <p className="text-sm text-muted-foreground" data-testid="zombie-state">
+              {world
+                ? `${world.combat.zombies}/${MAX_ACTIVE_ZOMBIES} zumbis ativos · ${world.combat.chasing} perseguindo · integridade ${Math.round(world.combat.health)}/${world.combat.maxHealth} · ${world.scene.fps} FPS · ${world.combat.pathsComputed} rotas calculadas`
+                : "Abra o overlay para controlar os zumbis. Zumbis só existem na cidade (não entram nas casas)."}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {ZOMBIE_KINDS.map((k) => (
+                <Button key={k} size="sm" variant="secondary" onClick={() => game({ cmd: "spawn_zombie", kind: k }, `Gerado: ${ZOMBIE_STATS[k].label}`)}>Gerar {ZOMBIE_STATS[k].label.toLowerCase()}</Button>
+              ))}
+              <Button size="sm" variant="secondary" onClick={() => game({ cmd: "horde" }, "Pequena horda gerada perto do KAI")}>Gerar pequena horda</Button>
+              <Button size="sm" variant="destructive" onClick={() => game({ cmd: "clear_zombies" }, "Todos os zumbis removidos")}>Limpar zumbis</Button>
+              <Button size="sm" variant="outline" onClick={() => game({ cmd: "noise" }, "Barulho forte na posição do KAI")}>Fazer barulho no KAI</Button>
+              <Button size="sm" variant="outline" onClick={() => game({ cmd: "kai_attack" }, "KAI empurrou")}>KAI empurrar (ou Espaço)</Button>
+            </div>
+            <div className="flex flex-wrap gap-6 text-sm">
+              <div className="flex items-center gap-2">
+                <Switch id="z-ai" checked={world?.combat.ai ?? true} onCheckedChange={(v) => game({ cmd: "zombie_ai", on: v }, v ? "Inteligência dos zumbis ligada" : "Inteligência dos zumbis desligada")} />
+                <Label htmlFor="z-ai">Inteligência dos zumbis</Label>
+              </div>
+              <div className="flex items-center gap-2">
+                <Switch id="z-fov" checked={fov} onCheckedChange={(v) => { setFov(v); game({ cmd: "show_fov", on: v }, v ? "Campos de visão visíveis" : "Campos de visão ocultos"); }} />
+                <Label htmlFor="z-fov">Mostrar campos de visão</Label>
+              </div>
+              <div className="flex items-center gap-2">
+                <Switch id="z-paths" checked={paths} onCheckedChange={(v) => { setPaths(v); game({ cmd: "show_paths", on: v }, v ? "Rotas visíveis" : "Rotas ocultas"); }} />
+                <Label htmlFor="z-paths">Mostrar rotas de perseguição</Label>
+              </div>
+            </div>
+            <div>
+              <h3 className="mb-1 text-xs font-semibold text-muted-foreground">ACONTECIMENTOS DO MUNDO</h3>
+              {worldLog.length === 0 ? (
+                <p className="text-sm text-muted-foreground">Nenhum ainda.</p>
+              ) : (
+                <ul className="space-y-0.5 text-sm" data-testid="world-log">
+                  {worldLog.map((e, i) => (
+                    <li key={`${e.at}-${i}`}>
+                      <span className="text-muted-foreground">{new Date(e.at).toLocaleTimeString("pt-BR")}</span> {WORLD_EVENT_LABELS[e.type]}
+                      {e.zombie ? ` (${ZOMBIE_STATS[e.zombie].label.toLowerCase()})` : ""}
+                      {e.count !== undefined ? ` · ${e.count}` : ""}
+                      {e.damage !== undefined ? ` · -${e.damage}` : ""}
+                      {e.health !== undefined ? ` · integridade ${e.health}` : ""}
+                      {` · ${e.location}`}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           </section>
         )}

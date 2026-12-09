@@ -157,7 +157,8 @@ function Overlay() {
         send("GAME_SNAPSHOT", { snapshot: snap });
       }
     };
-    return () => { bridge.onSnapshot = null; };
+    bridge.onWorldEvent = (event) => send("WORLD_EVENT", { event });
+    return () => { bridge.onSnapshot = null; bridge.onWorldEvent = null; };
   }, [bridge, send]);
 
   // Report speaking state so the lab can show it.
@@ -211,9 +212,13 @@ function Overlay() {
               <p className="w-fit bg-background/75 px-3 py-1 text-[22px] text-foreground">
                 DIA {world.clock.day} · {world.clock.time} {PHASE_LABELS[world.clock.phase]} · {WEATHER_LABELS[world.weather]}
               </p>
+              <p className="w-fit bg-background/75 px-3 py-1 text-[22px] text-foreground" data-testid="combat-hud" data-health={world.combat.health} data-zombies={world.combat.zombies} data-chasing={world.combat.chasing}>
+                INTEGRIDADE (TESTE) {Math.round(world.combat.health)}/{world.combat.maxHealth}
+                {world.combat.chasing > 0 && <span className="text-danger"> · PERSEGUIDO</span>}
+              </p>
               {showInfo && (
                 <p className="w-fit bg-background/75 px-3 py-1 font-mono text-[20px] text-alert" data-testid="world-debug">
-                  X {world.position.x} Y {world.position.y} (tile {world.position.tileX},{world.position.tileY}) · {world.scene.fps} FPS
+                  X {world.position.x} Y {world.position.y} (tile {world.position.tileX},{world.position.tileY}) · {world.scene.fps} FPS · {world.combat.zombies} zumbis
                 </p>
               )}
             </div>

@@ -1,10 +1,19 @@
 import type { GameBridge } from "../bridge";
-import type { GameSnapshot } from "../types";
+import type { GameSnapshot, WorldEvent } from "../types";
 import { darknessAt, duskWarmthAt, formatClock, GAME_MINUTES_PER_SECOND, nextPhaseStart, phaseAt } from "../world/clock";
 import { buildMap, doorAt, locationAt, type GameMap, type MapKey } from "../world/maps";
 import { EMPTY, SOLID_TILES, T } from "../world/tileIds";
 import { buildKaiCanvas, buildTilesetCanvas, KAI_FRAMES, TS } from "../world/tileset";
 import { rollWeather, weatherLook, type Weather } from "../world/weather";
+import { KAI_MAX_HEALTH } from "../zombies/config";
+import { NoiseSystem } from "../zombies/noise";
+import { buildPropsCanvas, PROP_H, PROPS } from "../zombies/sprites";
+import { ZombieManager, type ZombieEvent } from "../zombies/ZombieManager";
+
+/** Object tiles drawn as standalone sprites, sorted by their base Y so KAI can walk behind them. */
+const TALL: Record<number, number> = { [T.TREE]: PROPS.indexOf("tree"), [T.PINE]: PROPS.indexOf("pine"), [T.LAMP]: PROPS.indexOf("lamp") };
+const depthAt = (feetY: number) => 2 + feetY / 1000;
+const SHOVE_COOLDOWN = 0.45;
 
 type PhaserNS = typeof import("phaser");
 type Facing = "down" | "up" | "left" | "right";
@@ -38,6 +47,21 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
     private glows: Phaser.GameObjects.Image[] = [];
     private lightningIn = 8;
     private offCmd: (() => void) | null = null;
+    private props: Phaser.GameObjects.Image[] = [];
+    private zm!: ZombieManager;
+    private noise = new NoiseSystem();
+    private health = KAI_MAX_HEALTH;
+    private invuln = 0;
+    private knockT = 0;
+    private knockV = { x: 0, y: 0 };
+    private shoveCd = 0;
+    private stepNoise = 0;
+    private dmgAcc = 0;
+    private dmgTimer = 0;
+    private down = false;
+    private hpBar!: Phaser.GameObjects.Graphics;
+    private swoosh!: Phaser.GameObjects.Graphics;
+    private sparks!: Phaser.GameObjects.Particles.ParticleEmitter;
 
     constructor() { super("world"); }
 
@@ -53,7 +77,12 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
       this.player = this.physics.add.sprite(0, 0, "kai", 0).setDepth(5);
       this.player.body!.setSize(8, 5).setOffset(4, 10);
       this.player.setCollideWorldBounds(true);
-      this.keys = this.input.keyboard!.addKeys("W,A,S,D,UP,DOWN,LEFT,RIGHT") as Record<string, Phaser.Input.Keyboard.Key>;
+      this.keys = this.input.keyboard!.addKeys("W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE") as Record<string, Phaser.Input.Keyboard.Key>;
+      this.zm = new ZombieManager(this, (e) => this.onZombieEvent(e));
+      this.zm.onHitPlayer = (dmg, fx, fy) => this.hurt(dmg, fx, fy);
+      this.swoosh = this.add.graphics().setDepth(48);
+      this.sparks = this.add.particles(0, 0, "spark", { speed: { min: 30, max: 80 }, lifespan: 260, quantity: 6, scale: { start: 1, end: 0 }, emitting: false }).setDepth(47);
+      this.hpBar = this.add.graphics().setScrollFactor(0).setDepth(120);
 
       this.debugG = this.add.graphics().setDepth(50);
       this.fog = this.add.tileSprite(0, 0, W, H, "fog").setOrigin(0).setScrollFactor(0).setDepth(90).setAlpha(0);
@@ -69,10 +98,18 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
       this.cameras.main.setRoundPixels(true);
       this.loadMap("cidade");
       this.offCmd = bridge.onCommand((c) => {
-        if (c.cmd === "reset") this.loadMap("cidade");
+        if (c.cmd === "reset") { this.health = KAI_MAX_HEALTH; this.loadMap("cidade"); }
         else if (c.cmd === "next_phase") this.minutes = nextPhaseStart(this.minutes);
         else if (c.cmd === "weather") { this.weather = c.weather; this.weatherTimer = 120; }
         else if (c.cmd === "colliders") { this.showColliders = c.on; this.drawColliders(); }
+        else if (c.cmd === "spawn_zombie") this.zm.spawn(c.kind, this.player);
+        else if (c.cmd === "horde") this.zm.horde(this.player);
+        else if (c.cmd === "clear_zombies") this.zm.clear();
+        else if (c.cmd === "zombie_ai") this.zm.ai = c.on;
+        else if (c.cmd === "show_fov") this.zm.showFov = c.on;
+        else if (c.cmd === "show_paths") this.zm.showPaths = c.on;
+        else if (c.cmd === "kai_attack") this.shove();
+        else if (c.cmd === "noise") this.noise.emit(this.player.x, this.player.y + 6, 14 * TS, 1, 0.6);
         this.publish();
       });
       this.events.once("shutdown", () => this.offCmd?.());
@@ -91,6 +128,11 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
         const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
         draw(cv.getContext("2d")!); tx.addCanvas(key, cv);
       };
+      if (!tx.exists("props")) {
+        const t = tx.addCanvas("props", buildPropsCanvas())!;
+        PROPS.forEach((_, i) => t.add(i, 0, i * TS, 0, TS, PROP_H));
+      }
+      mk("spark", 2, 2, (c) => { c.fillStyle = "#f8e070"; c.fillRect(0, 0, 2, 2); });
       mk("drop", 1, 4, (c) => { c.fillStyle = "#a8c8e8"; c.fillRect(0, 0, 1, 4); });
       const { width: W, height: H } = this.scale;
       mk("vignette", W * 3, H * 3, (c) => {
@@ -122,6 +164,8 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
       this.tilemap?.destroy();
       this.glows.forEach((g) => g.destroy());
       this.glows = [];
+      this.props.forEach((p) => p.destroy());
+      this.props = [];
       const m = (this.map = buildMap(key));
       const tm = (this.tilemap = this.make.tilemap({ tileWidth: TS, tileHeight: TS, width: m.w, height: m.h }));
       const ts = tm.addTilesetImage("tiles", "tiles", TS, TS, 0, 0)!;
@@ -130,8 +174,13 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
       const obj = (this.objects = tm.createBlankLayer("objects", ts)!.setDepth(1));
       m.objects.forEach((row, y) => row.forEach((v, x) => {
         if (v === EMPTY) return;
-        obj.putTileAt(v, x, y);
-        if (v === T.LAMP || v === T.CAMPFIRE) this.glows.push(this.add.image(x * TS + 8, y * TS + 4, "glow").setDepth(102).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0));
+        const tile = obj.putTileAt(v, x, y);
+        const tall = TALL[v];
+        if (tall !== undefined) {
+          tile.setVisible(false);
+          this.props.push(this.add.image(x * TS + 8, y * TS + TS, "props", tall).setOrigin(0.5, 1).setDepth(depthAt(y * TS + TS - 2)));
+        }
+        if (v === T.LAMP || v === T.CAMPFIRE) this.glows.push(this.add.image(x * TS + 8, v === T.LAMP ? y * TS - 6 : y * TS + 4, "glow").setDepth(102).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0));
       }));
       obj.setCollision(SOLID_TILES);
       this.collider = this.physics.add.collider(this.player, obj);
@@ -143,6 +192,9 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
       const s = spawn ?? m.spawn;
       this.player.setPosition(s.x * TS + 8, s.y * TS + 4).setVelocity(0, 0);
       this.cameras.main.startFollow(this.player, true, 1, 1);
+      this.zm.setMap(m, obj);
+      if (key === "cidade") this.zm.spawnInitial(this.player);
+      this.noise.clear();
       this.lockDoor = true;
       this.drawColliders();
       this.publish();
@@ -162,7 +214,7 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
       const dt = Math.min(dtMs, 100) / 1000;
       const k = this.keys;
       let vx = 0, vy = 0;
-      if (!this.transitioning) {
+      if (!this.transitioning && !this.down && this.knockT <= 0) {
         if (k["A"]?.isDown || k["LEFT"]?.isDown) vx -= 1;
         if (k["D"]?.isDown || k["RIGHT"]?.isDown) vx += 1;
         if (k["W"]?.isDown || k["UP"]?.isDown) vy -= 1;
@@ -181,12 +233,15 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
         }
       }
       const len = Math.hypot(vx, vy) || 1;
-      this.player.setVelocity((vx / len) * SPEED, (vy / len) * SPEED);
+      if (this.knockT > 0) { this.knockT -= dt; this.player.setVelocity(this.knockV.x, this.knockV.y); }
+      else this.player.setVelocity((vx / len) * SPEED, (vy / len) * SPEED);
       this.moving = vx !== 0 || vy !== 0;
       if (this.moving) this.facing = rawX !== 0 ? (rawX < 0 ? "left" : "right") : vy < 0 ? "up" : "down";
       const f = ROW[this.facing] === 2 ? "side" : this.facing;
       this.player.setFlipX(this.facing === "left");
       this.player.anims.play(`${this.moving ? "walk" : "idle"}-${f}`, true);
+      this.player.setDepth(depthAt(this.player.y + 7));
+      this.combat(dt);
       if (this.showColliders) {
         this.drawColliders();
         const b = this.player.body!;
@@ -246,6 +301,85 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
       }
     }
 
+    private combat(dt: number) {
+      this.shoveCd -= dt;
+      this.invuln -= dt;
+      if (this.keys["SPACE"] && Phaser.Input.Keyboard.JustDown(this.keys["SPACE"])) this.shove();
+      // Footsteps make a little noise.
+      this.stepNoise -= dt;
+      if (this.moving && this.stepNoise <= 0) { this.stepNoise = 0.5; this.noise.emit(this.player.x, this.player.y + 6, 3.5 * TS, 0.3); }
+      this.noise.update(dt);
+      const dark = this.map.indoor ? 0 : darknessAt(this.minutes);
+      this.zm.update(dt, { x: this.player.x, y: this.player.y, feetY: this.player.y + 6, alive: !this.down && !this.transitioning }, { darkness: dark, weather: this.weather }, this.noise);
+      if (this.invuln > 0) this.player.setAlpha(Math.floor(this.invuln * 12) % 2 ? 0.45 : 1); else this.player.setAlpha(1);
+      // Damage events are grouped so a fight does not flood the event channel.
+      if (this.dmgAcc > 0) {
+        this.dmgTimer -= dt;
+        if (this.dmgTimer <= 0) { this.worldEvent({ type: "kai_damaged", damage: this.dmgAcc, health: this.health }); this.dmgAcc = 0; }
+      }
+      this.drawHp();
+    }
+
+    private shove() {
+      if (this.shoveCd > 0 || this.down || this.transitioning) return;
+      this.shoveCd = SHOVE_COOLDOWN;
+      const dir = { down: [0, 1], up: [0, -1], left: [-1, 0], right: [1, 0] }[this.facing];
+      const [dx, dy] = dir as [number, number];
+      const px = this.player.x, py = this.player.y + 4;
+      const hits = this.zm.shove(px, py, dx, dy);
+      this.noise.emit(px, py, 7 * TS, 0.7);
+      const a = Math.atan2(dy, dx);
+      this.swoosh.clear().lineStyle(2, 0xe8f0d0, 0.9).beginPath().arc(px, py, 11, a - 0.9, a + 0.9).strokePath();
+      this.swoosh.setAlpha(1);
+      this.tweens.add({ targets: this.swoosh, alpha: 0, duration: 160 });
+      if (hits > 0) { this.sparks.explode(8, px + dx * 10, py + dy * 10); this.cameras.main.shake(60, 0.002); }
+    }
+
+    private hurt(dmg: number, fx: number, fy: number) {
+      if (this.invuln > 0 || this.down || this.map.key !== "cidade") return;
+      this.health = Math.max(0, this.health - dmg);
+      this.invuln = 0.7;
+      const a = Math.atan2(this.player.y - fy, this.player.x - fx);
+      this.knockV = { x: Math.cos(a) * 110, y: Math.sin(a) * 110 };
+      this.knockT = 0.14;
+      this.player.setTint(0xff5050);
+      this.time.delayedCall(140, () => this.player.clearTint());
+      this.sparks.explode(6, this.player.x, this.player.y);
+      this.cameras.main.shake(110, 0.004);
+      if (this.dmgAcc === 0) this.dmgTimer = 1.5;
+      this.dmgAcc += dmg;
+      if (this.health <= 0) {
+        this.down = true;
+        this.worldEvent({ type: "kai_down", health: 0 });
+        this.zm.forgetPlayer();
+        this.player.setTint(0x666666);
+        this.time.delayedCall(1800, () => {
+          this.down = false; this.health = KAI_MAX_HEALTH; this.player.clearTint(); this.invuln = 2;
+          this.loadMap("cidade");
+        });
+      }
+    }
+
+    private drawHp() {
+      const g = this.hpBar;
+      const { height: H } = this.scale;
+      const w = 54, x = 4, y = H - 9;
+      const f = this.health / KAI_MAX_HEALTH;
+      g.clear().fillStyle(0x000000, 0.7).fillRect(x - 1, y - 1, w + 2, 6);
+      g.fillStyle(f > 0.5 ? 0x9be04a : f > 0.25 ? 0xf0c040 : 0xe0443a, 1).fillRect(x, y, Math.round(w * f), 4);
+    }
+
+    private onZombieEvent(e: ZombieEvent) {
+      if (e.type === "zombie_detected" || e.type === "zombie_killed") this.worldEvent({ type: e.type, zombie: e.zombie });
+      else if (e.type === "kai_chased" || e.type === "horde_near") this.worldEvent({ type: e.type, count: e.count });
+      else this.worldEvent({ type: e.type });
+    }
+
+    private worldEvent(e: Omit<WorldEvent, "at" | "location">) {
+      const ft = this.feetTile();
+      bridge.emit({ ...e, at: Date.now(), location: locationAt(this.map, ft.x, ft.y) });
+    }
+
     private publish() {
       if (!this.map || !this.player) return;
       const ft = this.feetTile();
@@ -259,6 +393,7 @@ export function createWorldScene(Phaser: PhaserNS, bridge: GameBridge) {
         weather: this.weather,
         moving: this.moving,
         facing: this.facing,
+        combat: { health: this.health, maxHealth: KAI_MAX_HEALTH, zombies: this.zm.count, chasing: this.zm.chasing, ai: this.zm.ai, fov: this.zm.showFov, paths: this.zm.showPaths, pathsComputed: this.zm.pathsComputed },
         scene: { mapWidth: this.map.w, mapHeight: this.map.h, fps: Math.round(this.game.loop.actualFps), colliders: this.showColliders },
       };
       bridge.publish(snap);
