@@ -233,6 +233,9 @@ export class ZombieManager {
     const ptile = { x: Math.floor(player.x / TS), y: Math.floor(player.feetY / TS) };
     let budget = PATH_BUDGET_PER_FRAME;
     let near = 0;
+    // Zombies off camera keep thinking and moving, but skip animation work nobody sees.
+    const v = this.scene.cameras.main.worldView, PAD = 24;
+    const onScreen = (x: number, y: number) => x > v.x - PAD && x < v.right + PAD && y > v.y - PAD && y < v.bottom + PAD;
 
     for (const z of this.list) {
       if (z.dead) continue;
@@ -242,6 +245,9 @@ export class ZombieManager {
       const dist = Math.hypot(player.x - fx, player.feetY - fy);
       if (dist < TS * 10) near++;
       z.attackCd -= dt;
+      const seen = onScreen(s.x, s.y);
+      if (!seen) { if (!s.anims.isPaused) s.anims.pause(); }
+      else if (s.anims.isPaused) s.anims.resume();
 
       // Think (staggered; far zombies think less often).
       if (this.ai && now >= z.thinkAt) {
@@ -285,7 +291,8 @@ export class ZombieManager {
       const goal = z.brain.goal;
       const gkey = goal ? `${goal.x},${goal.y}` : "";
       const chasing = st === "CHASE";
-      if (gkey !== z.pathGoal || (goal && now >= z.repathAt)) {
+      const pathStale = gkey !== z.pathGoal || (goal && now >= z.repathAt && (z.unreachable || z.path.length === 0 || chasing));
+      if (pathStale) {
         if (!goal) { z.path = []; z.pathGoal = ""; z.unreachable = false; }
         else if (budget > 0 && this.paths) {
           budget--;
@@ -314,8 +321,7 @@ export class ZombieManager {
         const vx = Math.cos(a), vy = Math.sin(a);
         const dir = Math.abs(vx) > Math.abs(vy) ? "side" : vy < 0 ? "up" : "down";
         s.setFlipX(vx < 0);
-        s.anims.play(`z-${z.kind}-${dir}`, true);
-        s.anims.timeScale = chasing ? 1.4 : 1;
+        if (seen) { s.anims.play(`z-${z.kind}-${dir}`, true); s.anims.timeScale = chasing ? 1.4 : 1; }
         // Stuck detection: barely moved in a second -> repath now and nudge sideways.
         if (now >= z.stuckAt) {
           if (Math.hypot(s.x - z.stuckX, s.y - z.stuckY) < 3) {
@@ -327,10 +333,10 @@ export class ZombieManager {
         }
       } else {
         s.setVelocity(0, 0);
-        s.anims.play(`z-${z.kind}-idle`, true);
+        if (seen) s.anims.play(`z-${z.kind}-idle`, true);
         z.stuckAt = now + 1000; z.stuckX = s.x; z.stuckY = s.y;
       }
-      s.setDepth(2 + fy / 1000);
+      if (seen) s.setDepth(2 + fy / 1000);
     }
 
     this.trackEpisodes(now, near);

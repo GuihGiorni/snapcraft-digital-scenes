@@ -21,7 +21,9 @@ export function PhaserHost({ width, height, bridge }: { width: number; height: n
         pixelArt: true,
         roundPixels: true,
         backgroundColor: "#0d140f",
-        fps: { target: 30, forceSetTimeOut: true },
+        // limit uses requestAnimationFrame with a delta accumulator: steady 30 FPS.
+        // (setTimeout added its delay on top of frame work and settled near 27-28.)
+        fps: { target: 30, limit: 30 },
         scale: { mode: Phaser.Scale.NONE },
         physics: { default: "arcade", arcade: { gravity: { x: 0, y: 0 } } },
         input: { keyboard: true, mouse: false, touch: false, gamepad: false },

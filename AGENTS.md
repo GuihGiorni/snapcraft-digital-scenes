@@ -38,7 +38,7 @@ use the editor.
 - When an overlay is online it plays KAI's voice; the lab only speaks locally when none is open (voice test excepted). Why: avoid double audio.
 - Game world art (tiles, KAI sprite, fog, light) is drawn in code by `src/game/world/tileset.ts`; maps are pure data in `maps.ts` with tests. Why: original art, no asset downloads, testable layout.
 - The game publishes `GameSnapshot` via `GameBridge`; the overlay relays it as `GAME_SNAPSHOT` and forwards `GAME_COMMAND`. Dev controls are gated by `DEV_TOOLS` in `src/game/devtools.ts`. Why: one event path, easy to disable debug.
-- Game renders at 1/4 internal resolution (`PIXEL_SCALE`), 30 FPS target. Why: crisp pixels on the Ryzen 5 7520U target.
+- Game renders at 1/4 internal resolution (`PIXEL_SCALE`), capped with `fps.limit: 30` on requestAnimationFrame (never `forceSetTimeOut`). Off-camera zombies keep AI and movement but skip animation and depth work. Why: setTimeout pacing settled near 27 FPS; crisp pixels on the Ryzen 5 7520U target.
 - Phaser loads only via dynamic import inside `PhaserHost`'s effect. Why: SSR cannot evaluate Phaser.
 - Overlay is a fixed 1080x1920 stage scaled to the window. Why: OBS Browser Source compatibility.
 - Zombie AI is rule-based (`src/game/zombies/brain.ts` pure state machine), never an LLM; perception, noise and A* live in pure modules with tests. Why: deterministic, cheap, testable.
