@@ -1,0 +1,147 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
+import { openBus, type SurvivalStats } from "@/events/bus";
+import { EVENT_LABELS, GAME_EVENT_TYPES, type GameEventType } from "@/kai/types";
+import { DEFAULT_VOICE, type VoiceSettings } from "@/voice/useVoice";
+
+export const Route = createFileRoute("/admin")({
+  head: () => ({
+    meta: [
+      { title: "Painel de controle — Dead Days" },
+      { name: "description", content: "Controle a voz do KAI-0 e envie acontecimentos ao overlay do Dead Days." },
+      { property: "og:title", content: "Painel de controle — Dead Days" },
+      { property: "og:description", content: "Controles da transmissão do Dead Days." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+    ],
+  }),
+  component: Admin,
+});
+
+const NEXT = ["Pagamentos Pix (Sandbox)", "Chat, moderação e votações", "Fila central de eventos", "Histórico de partidas", "Motor do jogo e Survivor AI"];
+
+function Admin() {
+  const bus = useMemo(() => openBus(), []);
+  useEffect(() => () => bus.close(), [bus]);
+  const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE);
+  const [stats, setStats] = useState<SurvivalStats>({ health: 82, hunger: 46, thirst: 63, survival: 71 });
+  const [react, setReact] = useState(true);
+  const [viewer, setViewer] = useState("LuanaZ");
+  const [line, setLine] = useState("");
+  const [sent, setSent] = useState<string | null>(null);
+
+  function note(t: string) {
+    setSent(t);
+  }
+  function pushVoice(v: VoiceSettings) {
+    setVoice(v);
+    bus.send({ kind: "voice", settings: v });
+  }
+  function pushStats(s: SurvivalStats) {
+    setStats(s);
+    bus.send({ kind: "stats", stats: s });
+  }
+  function sendEvent(type: GameEventType) {
+    const withViewer = type === "viewer_help" || type === "viewer_sabotage";
+    bus.send({ kind: "event", event: { type, at: Date.now(), ...(withViewer && viewer ? { viewer } : {}) }, react });
+    note(`Enviado: ${EVENT_LABELS[type]}`);
+  }
+
+  return (
+    <div className="min-h-screen bg-background p-6 text-foreground">
+      <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-display text-2xl text-toxic">PAINEL DE CONTROLE</h1>
+        <nav className="flex gap-3 text-sm">
+          <Link to="/" className="underline">Início</Link>
+          <Link to="/overlay" search={{ transparent: false }} className="underline">Overlay</Link>
+          <Link to="/kai-lab" className="underline">Laboratório</Link>
+        </nav>
+      </header>
+      <p className="mb-4 text-sm text-muted-foreground">
+        Os comandos vão para o overlay aberto neste mesmo navegador (por exemplo, numa aba ou no OBS como janela do navegador).
+      </p>
+      {sent && <p className="mb-4 text-sm text-toxic" role="status">{sent}</p>}
+
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <section className="space-y-4 border-2 border-border bg-card p-4">
+          <h2 className="font-display text-sm text-toxic">VOZ DO OVERLAY</h2>
+          <div className="flex items-center justify-between text-sm">
+            <Label htmlFor="a-voice">Voz ligada</Label>
+            <Switch id="a-voice" checked={voice.enabled} onCheckedChange={(v) => pushVoice({ ...voice, enabled: v })} />
+          </div>
+          <div className="space-y-2 text-sm">
+            <Label>Volume: {Math.round(voice.volume * 100)}%</Label>
+            <Slider min={0} max={1} step={0.05} value={[voice.volume]} onValueChange={(v) => pushVoice({ ...voice, volume: v[0] ?? voice.volume })} />
+          </div>
+          <div className="space-y-2 text-sm">
+            <Label>Velocidade: {voice.rate.toFixed(2)}x</Label>
+            <Slider min={0.6} max={1.8} step={0.05} value={[voice.rate]} onValueChange={(v) => pushVoice({ ...voice, rate: v[0] ?? voice.rate })} />
+          </div>
+          <div className="space-y-2 text-sm">
+            <Label>Pausa entre falas: {(voice.gapMs / 1000).toFixed(1)}s</Label>
+            <Slider min={0} max={5000} step={100} value={[voice.gapMs]} onValueChange={(v) => pushVoice({ ...voice, gapMs: v[0] ?? voice.gapMs })} />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="secondary" onClick={() => { bus.send({ kind: "queue", action: "skip" }); note("Fala interrompida"); }}>Interromper</Button>
+            <Button size="sm" variant="secondary" onClick={() => { bus.send({ kind: "queue", action: "clear" }); note("Fila limpa"); }}>Limpar fila</Button>
+            <Button size="sm" variant="secondary" onClick={() => { bus.send({ kind: "queue", action: "pause" }); note("Falas pausadas"); }}>Pausar falas</Button>
+            <Button size="sm" variant="secondary" onClick={() => { bus.send({ kind: "queue", action: "resume" }); note("Falas retomadas"); }}>Retomar</Button>
+          </div>
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const t = line.trim().slice(0, 280);
+              if (!t) return;
+              bus.send({ kind: "say", text: t, emotion: "idle" });
+              setLine("");
+              note("Fala enviada ao overlay");
+            }}
+          >
+            <Input aria-label="Fala manual" value={line} maxLength={280} onChange={(e) => setLine(e.target.value)} placeholder="Fazer o KAI dizer..." />
+            <Button type="submit" disabled={!line.trim()}>Falar</Button>
+          </form>
+        </section>
+
+        <section className="space-y-4 border-2 border-border bg-card p-4">
+          <h2 className="font-display text-sm text-toxic">ACONTECIMENTOS</h2>
+          <div className="flex items-center gap-2 text-sm">
+            <Switch id="a-react" checked={react} onCheckedChange={setReact} />
+            <Label htmlFor="a-react">KAI reage com fala (usa IA)</Label>
+          </div>
+          <div className="flex items-center gap-2 text-sm">
+            <Label htmlFor="a-viewer">Espectador</Label>
+            <Input id="a-viewer" value={viewer} maxLength={40} onChange={(e) => setViewer(e.target.value)} />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {GAME_EVENT_TYPES.map((t) => (
+              <Button key={t} size="sm" variant="outline" onClick={() => sendEvent(t)}>{EVENT_LABELS[t]}</Button>
+            ))}
+          </div>
+        </section>
+
+        <section className="space-y-4 border-2 border-border bg-card p-4">
+          <h2 className="font-display text-sm text-toxic">INDICADORES (DEMONSTRAÇÃO)</h2>
+          {(["health", "hunger", "thirst", "survival"] as const).map((k) => (
+            <div key={k} className="space-y-2 text-sm">
+              <Label>{{ health: "Vida", hunger: "Fome", thirst: "Sede", survival: "Sobrevivência" }[k]}: {stats[k]}</Label>
+              <Slider min={0} max={100} step={1} value={[stats[k]]} onValueChange={(v) => pushStats({ ...stats, [k]: v[0] ?? stats[k] })} />
+            </div>
+          ))}
+        </section>
+
+        <section className="border-2 border-dashed border-border p-4 md:col-span-2 xl:col-span-3">
+          <h2 className="mb-2 font-display text-sm text-muted-foreground">PRÓXIMAS FASES</h2>
+          <ul className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-muted-foreground">
+            {NEXT.map((n) => <li key={n}>• {n}</li>)}
+          </ul>
+        </section>
+      </div>
+    </div>
+  );
+}
