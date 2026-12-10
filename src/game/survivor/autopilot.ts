@@ -69,6 +69,7 @@ export class Autopilot {
   tick(v: AutoView, needs: Needs, inv: Inventory, spots: ResourceSpot[]): AutoOut {
     const out: AutoOut = { vx: 0, vy: 0 };
     this.now = v.now;
+    for (const [key, until] of this.ban) if (until <= v.now) this.ban.delete(key);
     const tile = { x: Math.floor(v.x / TS), y: Math.floor(v.feetY / TS) };
     if (v.now >= this.decideAt) {
       this.decideAt = v.now + 250;
@@ -101,7 +102,7 @@ export class Autopilot {
       this.repathAt = v.now + (this.decision.goal === "FLEE" ? 700 : 2000);
       if (!p) { this.fail(t); return out; }
       this.path = p;
-      this.prog = { x: v.x, y: v.feetY, at: v.now };
+      if (this.prog.at === 0) this.prog = { x: v.x, y: v.feetY, at: v.now };
     }
     while (this.path.length) {
       const w = this.path[0]!;
@@ -183,7 +184,7 @@ export class Autopilot {
       const a = (i / 16) * Math.PI * 2;
       for (const r of [5, 8]) {
         const x = Math.round(tile.x + Math.cos(a) * r), y = Math.round(tile.y + Math.sin(a) * r);
-        if (!isBlocked(v.map, x, y)) cands.push({ p: { x, y }, s: score(x, y) });
+        if (!isBlocked(v.map, x, y) && !this.banned(`tile:${v.map.key}:${x},${y}`, v.now)) cands.push({ p: { x, y }, s: score(x, y) });
       }
     }
     for (const d of v.map.doors) if (Math.hypot(d.x - tile.x, d.y - tile.y) < 14) cands.push({ p: { x: d.x, y: d.y }, s: score(d.x, d.y) + 8 });
