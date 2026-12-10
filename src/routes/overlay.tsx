@@ -21,7 +21,10 @@ const W = 1080;
 const H = 1920;
 
 export const Route = createFileRoute("/overlay")({
-  validateSearch: z.object({ transparent: z.boolean().default(false).catch(false) }),
+  validateSearch: z.object({
+    transparent: z.boolean().default(false).catch(false),
+    live: z.boolean().optional().catch(undefined),
+  }),
   head: () => ({
     meta: [
       { title: "Overlay — Dead Days" },
@@ -47,7 +50,7 @@ function useFitScale() {
 }
 
 function Overlay() {
-  const { transparent } = Route.useSearch();
+  const { transparent, live: liveMode } = Route.useSearch();
   const scale = useFitScale();
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(DEFAULT_VOICE);
   const voice = useVoice(voiceSettings);
@@ -61,6 +64,18 @@ function Overlay() {
   const bridge = useMemo(() => new GameBridge(), []);
   const [world, setWorld] = useState<GameSnapshot | null>(null);
   const [showInfo, setShowInfo] = useState(false);
+  const liveStarted = useRef(false);
+  const worldReady = world !== null;
+
+  useEffect(() => {
+    if (!liveMode) {
+      liveStarted.current = false;
+      return;
+    }
+    if (!worldReady || liveStarted.current) return;
+    liveStarted.current = true;
+    bridge.command({ cmd: "autonomy", on: true });
+  }, [bridge, liveMode, worldReady]);
 
   // Keep latest values for the bus handler.
   const live = useRef({ voice, brain, events, viewers });
@@ -159,7 +174,8 @@ function Overlay() {
       const current = live.current;
       if (!snap?.survival.autonomy || current.brain.thinking || current.voice.state.speaking || now - lastNarration.current < 60000) return;
       lastNarration.current = now;
-      const context = `Dia ${snap.clock.day}, ${snap.location}. Vida ${snap.combat.health}, fome ${snap.survival.hunger}, sede ${snap.survival.thirst}. Objetivo: ${snap.survival.label}. ${pending.current ?? ""}`.slice(0, 200);
+      const recentWorldEvent = pending.current;
+      const context = `Dia ${snap.clock.day}, ${snap.location}. Vida ${snap.combat.health}, fome ${snap.survival.hunger}, sede ${snap.survival.thirst}. Objetivo: ${snap.survival.label}. ${recentWorldEvent ?? ""}`.slice(0, 200);
       pending.current = null;
       const fallback = () => {
         if (!active) return;
@@ -168,6 +184,15 @@ function Overlay() {
         setEmotion("talking");
         live.current.voice.say(line, "talking");
       };
+      if (liveMode) {
+        const line = [recentWorldEvent, `Dia ${snap.clock.day}. Meu objetivo: ${snap.survival.label}. ${snap.survival.reason}`]
+          .filter(Boolean)
+          .join(" ");
+        setLastLine(line);
+        setEmotion("talking");
+        current.voice.say(line, "talking");
+        return;
+      }
       if (now - narrationHour.current >= 3600000) {
         narrationHour.current = now;
         narrationCount.current = 0;
@@ -187,7 +212,7 @@ function Overlay() {
       }).catch(fallback);
     }, 5000);
     return () => { active = false; clearInterval(timer); };
-  }, []);
+  }, [liveMode]);
 
   // Game -> page: keep the latest world state and share it on the bus once per second.
   const lastShared = useRef(0);
