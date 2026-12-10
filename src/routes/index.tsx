@@ -17,6 +17,7 @@ export const Route = createFileRoute("/")({
 
 function Index() {
   const links = [
+    { to: "/overlay" as const, search: { transparent: false, live: true }, title: "Iniciar live", desc: "Abra o jogo com o KAI no piloto automático e narração local." },
     { to: "/kai-lab" as const, title: "Laboratório do KAI", desc: "Converse, simule acontecimentos e teste a voz." },
     { to: "/admin" as const, title: "Painel de controle", desc: "Controle a voz e envie eventos ao overlay." },
   ];
@@ -27,13 +28,13 @@ function Index() {
         <h1 className="font-display text-5xl text-toxic md:text-7xl">DEAD DAYS</h1>
         <p className="mt-3 text-muted-foreground">KAI-0 vs. o apocalipse. Fase 1: fundação.</p>
       </div>
-      <div className="grid w-full max-w-3xl gap-4 md:grid-cols-3">
+      <div className="grid w-full max-w-3xl gap-4 md:grid-cols-2">
         <Link to="/overlay" search={{ transparent: false }} className="border-2 border-border bg-card p-4 hover:border-toxic">
           <h2 className="font-display text-sm text-toxic">Overlay 9:16</h2>
           <p className="mt-1 text-sm text-muted-foreground">Tela para o OBS. Use ?transparent=true para fundo transparente.</p>
         </Link>
         {links.map((l) => (
-          <Link key={l.to} to={l.to} className="border-2 border-border bg-card p-4 hover:border-toxic">
+          <Link key={l.to} to={l.to} search={l.search} className="border-2 border-border bg-card p-4 hover:border-toxic">
             <h2 className="font-display text-sm text-toxic">{l.title}</h2>
             <p className="mt-1 text-sm text-muted-foreground">{l.desc}</p>
           </Link>
