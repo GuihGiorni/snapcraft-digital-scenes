@@ -36,15 +36,20 @@ export class WebSpeechProvider implements VoiceProvider {
       u.lang = voice?.lang ?? "pt-BR";
       u.rate = opts.rate;
       u.volume = opts.volume;
-      this.resolver = resolve;
       const done = () => {
-        if (this.resolver === resolve) this.resolver = null;
+        clearTimeout(timeout);
+        if (this.resolver === done) this.resolver = null;
         resolve();
       };
+      const timeout = setTimeout(() => {
+        if (this.resolver === done) window.speechSynthesis.cancel();
+        done();
+      }, 30000);
+      this.resolver = done;
       u.onboundary = () => opts.onWord?.();
       u.onend = done;
       u.onerror = done;
-      window.speechSynthesis.speak(u);
+      try { window.speechSynthesis.speak(u); } catch { done(); }
     });
   }
 
