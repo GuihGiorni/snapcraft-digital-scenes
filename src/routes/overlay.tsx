@@ -6,7 +6,7 @@ import { BusStatusBadge } from "@/events/BusStatusBadge";
 import { useBus } from "@/events/useBus";
 import { GameBridge } from "@/game/bridge";
 import { PhaserHost } from "@/game/PhaserHost";
-import type { GameSnapshot } from "@/game/types";
+import { WORLD_EVENT_LABELS, type GameSnapshot } from "@/game/types";
 import { PHASE_LABELS } from "@/game/world/clock";
 import { WEATHER_LABELS } from "@/game/world/weather";
 import { KaiAvatar } from "@/kai/KaiAvatar";
@@ -146,10 +146,54 @@ function Overlay() {
     return () => clearTimeout(t);
   }, [send]);
 
+  const latestWorld = useRef<GameSnapshot | null>(null);
+  const lastNarration = useRef(0);
+  const narrationCount = useRef(0);
+  const narrationHour = useRef(Date.now());
+  const pending = useRef<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    const timer = setInterval(() => {
+      const snap = latestWorld.current;
+      const now = Date.now();
+      const current = live.current;
+      if (!snap?.survival.autonomy || current.brain.thinking || current.voice.state.speaking || now - lastNarration.current < 60000) return;
+      lastNarration.current = now;
+      const context = `Dia ${snap.clock.day}, ${snap.location}. Vida ${snap.combat.health}, fome ${snap.survival.hunger}, sede ${snap.survival.thirst}. Objetivo: ${snap.survival.label}. ${pending.current ?? ""}`.slice(0, 200);
+      pending.current = null;
+      const fallback = () => {
+        if (!active) return;
+        const line = `Dia ${snap.clock.day}. ${snap.survival.reason}. Ainda não desisti desse apocalipse.`;
+        setLastLine(line);
+        setEmotion("talking");
+        live.current.voice.say(line, "talking");
+      };
+      if (now - narrationHour.current >= 3600000) {
+        narrationHour.current = now;
+        narrationCount.current = 0;
+      }
+      if (narrationCount.current >= 30) { fallback(); return; }
+      narrationCount.current++;
+      void current.brain.request({
+        mode: "spontaneous", history: [], viewers: current.viewers,
+        recentEvents: current.events, memory: [...current.events.map(memoryFromEvent), context],
+        personality: DEFAULT_PERSONALITY,
+      }).then((result) => {
+        if (!active) return;
+        if (!result.ok) { fallback(); return; }
+        setLastLine(result.speech);
+        setEmotion(result.emotion);
+        live.current.voice.say(result.speech, result.emotion);
+      }).catch(fallback);
+    }, 5000);
+    return () => { active = false; clearInterval(timer); };
+  }, []);
+
   // Game -> page: keep the latest world state and share it on the bus once per second.
   const lastShared = useRef(0);
   useEffect(() => {
     bridge.onSnapshot = (snap) => {
+      latestWorld.current = snap;
       setWorld(snap);
       const now = Date.now();
       if (now - lastShared.current >= 1000) {
@@ -157,7 +201,10 @@ function Overlay() {
         send("GAME_SNAPSHOT", { snapshot: snap });
       }
     };
-    bridge.onWorldEvent = (event) => send("WORLD_EVENT", { event });
+    bridge.onWorldEvent = (event) => {
+      pending.current = `${WORLD_EVENT_LABELS[event.type]} em ${event.location}. ${event.reason ?? ""}`;
+      send("WORLD_EVENT", { event });
+    };
     return () => { bridge.onSnapshot = null; bridge.onWorldEvent = null; };
   }, [bridge, send]);
 
@@ -213,7 +260,7 @@ function Overlay() {
                 DIA {world.clock.day} · {world.clock.time} {PHASE_LABELS[world.clock.phase]} · {WEATHER_LABELS[world.weather]}
               </p>
               <p className="w-fit bg-background/75 px-3 py-1 text-[22px] text-foreground" data-testid="combat-hud" data-health={world.combat.health} data-zombies={world.combat.zombies} data-chasing={world.combat.chasing}>
-                INTEGRIDADE (TESTE) {Math.round(world.combat.health)}/{world.combat.maxHealth}
+                INTEGRIDADE {Math.round(world.combat.health)}/{world.combat.maxHealth}
                 {world.combat.chasing > 0 && <span className="text-danger"> · PERSEGUIDO</span>}
               </p>
               <p className="w-fit max-w-[860px] bg-background/75 px-3 py-1 text-[22px]" data-testid="survival-hud" data-goal={world.survival.goal} data-autonomy={world.survival.autonomy}>
